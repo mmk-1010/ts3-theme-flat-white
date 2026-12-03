@@ -7,7 +7,7 @@
  */
 
 body {
-	color: #252525;
+	color: #2A3640;
 	/* TS3's default font has no CJK glyphs, so Latin and Chinese fell back to
 	   different fonts at different visual sizes. Pin the whole document. */
 	font-family: "Microsoft YaHei UI";
@@ -19,7 +19,7 @@ body {
    precedence over this stylesheet. */
 p, span, div, b, strong, i, em, u, font, code, li, td {
 	font-family: "Microsoft YaHei UI";
-	color: #252525;
+	color: #2A3640;
 }
 
 a, a:link, a:visited, a span, a b, a strong {
@@ -51,7 +51,7 @@ p {
 .TextMessage_Connected,
 .TextMessage_ClientConnected,
 .TextMessage_ClientJoined {
-	color: #252525;
+	color: #2A3640;
 }
 
 /* Quiet, informational lines */
@@ -104,11 +104,11 @@ p {
    background on table cells, and margins. No radius, no shadows. */
 
 .InfoFrame_Header {
-	color: #252525;
+	color: #2A3640;
 }
 
 .InfoFrame_NameLink {
-	color: #252525;
+	color: #2A3640;
 	font-size: 18px;
 	font-weight: 600;
 	text-decoration: none;
@@ -117,7 +117,7 @@ p {
 .InfoFrame_NickChip {
 	color: #0B7068;
 	font-size: 14px;
-	background-color: #E8E8E8;
+	background-color: #E2EDF0;
 }
 
 .InfoFrame_Meta {
@@ -138,7 +138,7 @@ p {
 }
 
 .InfoFrame_Value {
-	color: #252525;
+	color: #2A3640;
 	font-size: 14px;
 }
 
@@ -148,11 +148,11 @@ p {
 }
 
 .InfoFrame_Chip {
-	background-color: #F5F5F5;
+	background-color: #FAFBFC;
 }
 
 .InfoFrame_Body {
-	color: #252525;
+	color: #2A3640;
 	font-size: 14px;
 }
 
@@ -162,11 +162,11 @@ p {
 
 .InfoFrame_Table td {
 	padding: 4px 8px 4px 0;
-	color: #252525;
+	color: #2A3640;
 	background: transparent;
 }
 
 hr {
 	border: none;
-	border-top: 1px solid #DDDDDD;
+	border-top: 1px solid #D9E1E8;
 }

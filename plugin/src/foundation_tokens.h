@@ -56,36 +56,36 @@ enum class Color {
 };
 
 inline constexpr QRgb colors[][2] = {
-    {0xF2F2F2, 0x1B1B1B},  // bgCanvas
-    {0xF5F5F5, 0x232323},  // bgSurface
-    {0xECECEC, 0x1E1E1E},  // bgSidebar
-    {0xF5F5F5, 0x2D2D2D},  // bgControl
-    {0xF2F2F2, 0x292929},  // bgInput
-    {0xF5F5F5, 0x2D2D2D},  // bgInputFocus
-    {0xF5F5F5, 0x2B2B2B},  // bgOverlay
-    {0xECECEC, 0x333333},  // fillHover
-    {0xE2E2E2, 0x3D3D3D},  // fillPressed
-    {0xE4E4E4, 0x363636},  // fillSelected
-    {0xE8E8E8, 0x303030},  // fillAccentSubtle
-    {0xB5B5B5, 0x626262},  // fillAccentDisabled
-    {0xEEEEEE, 0x262626},  // fillDisabled
-    {0xDDDDDD, 0x383838},  // strokeDivider
-    {0xC9C9C9, 0x575757},  // strokeControl
-    {0xA0A0A0, 0x838383},  // strokeHover
-    {0xE4E4E4, 0x343434},  // strokeDisabled
-    {0xD7D7D7, 0x434343},  // strokeOverlay
-    {0xB7B7B7, 0x626262},  // strokeSelected
-    {0x252525, 0xF2F2F2},  // textPrimary
+    {0xEDF1F4, 0x1B1B1B},  // bgCanvas
+    {0xFAFBFC, 0x232323},  // bgSurface
+    {0xE8EDF1, 0x1E1E1E},  // bgSidebar
+    {0xF4F7F9, 0x2D2D2D},  // bgControl
+    {0xF6F8FA, 0x292929},  // bgInput
+    {0xFAFBFC, 0x2D2D2D},  // bgInputFocus
+    {0xF2F5F7, 0x2B2B2B},  // bgOverlay
+    {0xE5ECF1, 0x333333},  // fillHover
+    {0xD9E3EB, 0x3D3D3D},  // fillPressed
+    {0xDFE8EF, 0x363636},  // fillSelected
+    {0xE2EDF0, 0x303030},  // fillAccentSubtle
+    {0xAEBBC4, 0x626262},  // fillAccentDisabled
+    {0xEDF1F4, 0x262626},  // fillDisabled
+    {0xD9E1E8, 0x383838},  // strokeDivider
+    {0xC5D1DA, 0x575757},  // strokeControl
+    {0x8E9EAD, 0x838383},  // strokeHover
+    {0xE0E6EC, 0x343434},  // strokeDisabled
+    {0xD4DEE6, 0x434343},  // strokeOverlay
+    {0xA6B9C8, 0x626262},  // strokeSelected
+    {0x2A3640, 0xF2F2F2},  // textPrimary
     {0x535353, 0xCACACA},  // textSecondary
     {0x666666, 0xA9A9A9},  // textTertiary
-    {0x8D8D8D, 0x838383},  // textDisabled
+    {0x7D8791, 0x838383},  // textDisabled
     {0xFFFFFF, 0x202020},  // textOnAccent
     {0xFFFFFF, 0xFFFFFF},  // textOnDanger
     {0x0B7068, 0x2DD4BF},  // accent
     {0x116961, 0x54DFCE},  // accentHover
     {0x105D56, 0x26BBA8},  // accentPressed
     {0x0B7068, 0x2DD4BF},  // focus
-    {0x555555, 0xBEBEBE},  // selectionBg
+    {0x4C6476, 0xBEBEBE},  // selectionBg
     {0xFFFFFF, 0x202020},  // selectionText
     {0x16754B, 0x55D795},  // statusSuccess
     {0xB4232C, 0xFF8589},  // statusDanger
@@ -95,12 +95,12 @@ inline constexpr QRgb colors[][2] = {
     {0x8E5A00, 0xF4C360},  // textWarning
     {0xB4232C, 0x8C2830},  // fillDanger
     {0xC63236, 0xFF7578},  // badgeMute
-    {0xFAFAFA, 0x303030},  // bgTooltip
-    {0x252525, 0xF2F2F2},  // textTooltip
-    {0xF1F1F1, 0x2B2B2B},  // bgBubbleOther
-    {0xB9B9B9, 0x575757},  // scrollThumb
-    {0x969696, 0x737373},  // scrollHover
-    {0x757575, 0x909090},  // scrollPressed
+    {0xF8FAFB, 0x303030},  // bgTooltip
+    {0x2A3640, 0xF2F2F2},  // textTooltip
+    {0xEDF3F6, 0x2B2B2B},  // bgBubbleOther
+    {0xB1BEC9, 0x575757},  // scrollThumb
+    {0x889BAC, 0x737373},  // scrollHover
+    {0x6D8396, 0x909090},  // scrollPressed
 };
 static_assert(sizeof(colors) / sizeof(colors[0]) == static_cast<std::size_t>(Color::Count));
 
