@@ -161,6 +161,8 @@ private:
     QHash<int, Change> m_changes;
 };
 
+class QToolButton;
+
 class UserPanel : public QWidget {
 public:
     explicit UserPanel(QWidget* parent = nullptr);
@@ -177,16 +179,19 @@ public:
         m_error = std::move(handler);
     }
     void setPluginId(const QByteArray& id) { m_pluginId = id; }
+    void setCompactHandler(std::function<void(bool)> handler) { m_compactHandler = std::move(handler); }
+    void setHeightChangedHandler(std::function<void()> handler) { m_heightChanged = std::move(handler); }
+    void setCompactMode(bool compact);
 
-    QSize sizeHint() const override {
-        return QSize(280, foundation::controlHeight + 2 * foundation::gapLoose);
-    }
+    QSize sizeHint() const override;
 
 protected:
     void paintEvent(QPaintEvent*) override;
+    void resizeEvent(QResizeEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
     void mouseReleaseEvent(QMouseEvent*) override;
     void mouseMoveEvent(QMouseEvent*) override;
+    void contextMenuEvent(QContextMenuEvent*) override;
     void leaveEvent(QEvent*) override;
     bool event(QEvent*) override;
 
@@ -205,6 +210,12 @@ private:
     void setPointerState(int hover, int pressed, bool snap = false);
     void updatePointerVisuals(qreal progress);
 
+    int userRowTop() const;
+    void positionButtons();
+    void syncAwayButton();
+    void toggleState(int button);
+    QString stateActionText(int button) const;
+    void paintConnection(QPainter& painter, const QColor& fill);
     int connectionStatus(quint64 server) const;
     unsigned short selfId(quint64 server) const;
     bool writeSelfState(quint64 server, int flag, int value, int previous);
@@ -217,6 +228,7 @@ private:
     quint64 m_server = 0;
     unsigned short m_self = 0;
     bool m_connected = false;
+    quint64 m_awayPressServer = 0;
     bool m_inputMuted = false;
     bool m_outputMuted = false;
     bool m_away = false;
@@ -227,6 +239,11 @@ private:
     std::function<void(quint64, unsigned short, int, bool)> m_stateChange;
     std::function<void(quint64, int, unsigned int)> m_error;
     QByteArray m_pluginId;
+    QToolButton* m_compactToggle;
+    QToolButton* m_awayButton;
+    QString m_channelName;
+    std::function<void(bool)> m_compactHandler;
+    std::function<void()> m_heightChanged;
     int m_hover = -1;
     int m_pressed = -1;
     ButtonVisuals m_visuals{};

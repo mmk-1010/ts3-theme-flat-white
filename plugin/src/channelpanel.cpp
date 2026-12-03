@@ -27,6 +27,7 @@
 #include <QStyle>
 #include <QTextLayout>
 #include <QTextOption>
+#include <QToolButton>
 #include <QToolTip>
 #include <QtMath>
 
@@ -652,14 +653,15 @@ void ChannelSidebar::mouseDoubleClickEvent(QMouseEvent* e) {
 // ================================================================ UserPanel
 
 namespace {
-// Geometry shared by the floating user card and its toggles.
-constexpr int kUserCardInset = 6;
+// Geometry shared by the user footer and its toggles.
 constexpr int kUserPad = 10;
 // Keep the three inline glyph buttons compact in the narrow sidebar.
 constexpr int kUserBtnSize = foundation::gapSection;
 constexpr int kUserBtnGap = 2;
 constexpr int kUserAvatarSize = 30;
 constexpr int kUserGlyphSize = 16;
+constexpr int kUserRowHeight = 40;
+constexpr int kVoiceRowHeight = 48;
 
 QColor mixUserColor(const QColor& from, const QColor& to, qreal amount) {
     const qreal rest = 1 - amount;
@@ -667,10 +669,93 @@ QColor mixUserColor(const QColor& from, const QColor& to, qreal amount) {
                             from.greenF() * rest + to.greenF() * amount,
                             from.blueF() * rest + to.blueF() * amount);
 }
+
+class VoiceCompactToggle final : public QToolButton {
+public:
+    explicit VoiceCompactToggle(QWidget* parent) : QToolButton(parent) {
+        setObjectName(QStringLiteral("voiceCompactToggle"));
+        setCheckable(true);
+        setFocusPolicy(Qt::StrongFocus);
+        setCursor(Qt::PointingHandCursor);
+        setAttribute(Qt::WA_Hover);
+        setFixedSize(kUserBtnSize, kUserBtnSize);
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF face = QRectF(rect()).adjusted(1, 1, -1, -1);
+        const QColor fill = isDown() ? discord::color(Color::fillPressed)
+            : underMouse() ? discord::hover() : isChecked() ? discord::selected() : QColor(Qt::transparent);
+        p.setBrush(fill);
+        p.setPen(Qt::NoPen);
+        p.drawRoundedRect(face, foundation::radiusControl, foundation::radiusControl);
+
+        // A window with a sidebar; the arrow points toward the requested layout.
+        p.translate(face.center() + QPointF(0, isDown() ? 1 : 0));
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(isChecked() ? discord::accent() : discord::muted(), 1.5,
+                      Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawRoundedRect(QRectF(-7, -5.5, 14, 11), 1.5, 1.5);
+        p.drawLine(QPointF(-2.5, -5.5), QPointF(-2.5, 5.5));
+        const int direction = isChecked() ? 1 : -1;
+        QPainterPath arrow(QPointF(2 - direction, -2));
+        arrow.lineTo(2 + direction, 0);
+        arrow.lineTo(2 - direction, 2);
+        p.drawPath(arrow);
+    }
+};
+
+class VoiceAwayButton final : public QToolButton {
+public:
+    explicit VoiceAwayButton(QWidget* parent) : QToolButton(parent) {
+        setObjectName(QStringLiteral("voiceAwayButton"));
+        setCheckable(true);
+        setFocusPolicy(Qt::TabFocus);
+        setCursor(Qt::PointingHandCursor);
+        setFixedSize(kUserBtnSize, kUserBtnSize);
+        hide();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF face = QRectF(rect()).adjusted(1, 1, -1, -1);
+        if (isDown() || underMouse()) {
+            p.setBrush(isDown() ? discord::color(Color::fillPressed) : discord::hover());
+            p.setPen(Qt::NoPen);
+            p.drawRoundedRect(face, foundation::radiusControl, foundation::radiusControl);
+        }
+        const qreal inset = (kUserBtnSize - kUserGlyphSize) / 2.0;
+        drawAwayOutline(p, QRectF(inset, inset + (isDown() ? 1 : 0), kUserGlyphSize, kUserGlyphSize),
+                        isChecked() ? discord::awayColor() : discord::muted());
+        if (hasFocus()) {
+            p.setPen(QPen(discord::accent(), 1, Qt::SolidLine, Qt::RoundCap));
+            const qreal x = face.center().x();
+            p.drawLine(QPointF(x - 3, face.bottom() - 1.5), QPointF(x + 3, face.bottom() - 1.5));
+        }
+    }
+};
 }  // namespace
 
-UserPanel::UserPanel(QWidget* parent) : QWidget(parent) {
+UserPanel::UserPanel(QWidget* parent) : QWidget(parent),
+    m_compactToggle(new VoiceCompactToggle(this)), m_awayButton(new VoiceAwayButton(this)) {
     setMouseTracking(true);
+    setCompactMode(false);
+    connect(m_awayButton, &QToolButton::pressed, this, [this] { m_awayPressServer = m_server; });
+    connect(m_awayButton, &QToolButton::clicked, this, [this] {
+        const quint64 server = m_awayPressServer;
+        m_awayPressServer = 0;
+        refresh();
+        if (server && server == m_server && m_connected && m_self) toggleState(0);
+        syncAwayButton();
+    });
+    connect(m_compactToggle, &QToolButton::clicked, this, [this](bool compact) {
+        setCompactMode(compact);
+        if (m_compactHandler) m_compactHandler(compact);
+    });
     m_pointerMotion.setDuration(foundation::motionDuration);
     m_pointerMotion.setEasingCurve(foundation::motionEasing());
     m_pointerMotion.setStartValue(0.0);
@@ -679,17 +764,46 @@ UserPanel::UserPanel(QWidget* parent) : QWidget(parent) {
             [this](const QVariant& value) { updatePointerVisuals(value.toReal()); });
 }
 
+void UserPanel::setCompactMode(bool compact) {
+    m_compactToggle->setChecked(compact);
+    const QString label = compact ? QStringLiteral("语音视图：当前为紧凑模式，切换到展开模式")
+                                  : QStringLiteral("语音视图：当前为展开模式，切换到紧凑模式");
+    m_compactToggle->setAccessibleName(label);
+    m_compactToggle->setToolTip(label);
+}
+
+QSize UserPanel::sizeHint() const {
+    return QSize(280, kUserRowHeight + (m_connected ? kVoiceRowHeight : 0));
+}
+
+int UserPanel::userRowTop() const {
+    return qMax(0, height() - kUserRowHeight);
+}
+
+void UserPanel::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    positionButtons();
+}
+
+void UserPanel::positionButtons() {
+    const QRect first = buttonRect(1).toRect();
+    m_compactToggle->move(first.x() - foundation::gapNormal - m_compactToggle->width(), first.y());
+    const int top = (userRowTop() - m_awayButton->height()) / 2;
+    m_awayButton->move(width() - kUserPad - m_awayButton->width(), top);
+    m_awayButton->setVisible(m_connected && userRowTop() >= m_awayButton->height());
+}
+
 // Painting and hit testing use the same integer-aligned button rectangles.
 QRectF UserPanel::buttonRect(int index) const {
-    const int group = kButtonCount * kUserBtnSize + (kButtonCount - 1) * kUserBtnGap;
-    const int left = width() - kUserCardInset - kUserPad - group +
-                     index * (kUserBtnSize + kUserBtnGap);
-    const int top = (height() - kUserBtnSize) / 2;
+    const int left = width() - kUserPad - kUserBtnSize -
+                     (kButtonCount - 1 - index) * (kUserBtnSize + kUserBtnGap);
+    const int rowTop = userRowTop();
+    const int top = rowTop + (height() - rowTop - kUserBtnSize) / 2;
     return QRectF(left, top, kUserBtnSize, kUserBtnSize);
 }
 
 int UserPanel::buttonAt(const QPoint& pos) const {
-    for (int i = 0; i < kButtonCount; ++i) {
+    for (int i = 1; i < kButtonCount; ++i) {
         if (buttonRect(i).contains(QPointF(pos))) return i;
     }
     return -1;
@@ -720,7 +834,7 @@ void UserPanel::setPointerState(int hover, int pressed, bool snap) {
 void UserPanel::updatePointerVisuals(qreal progress) {
     QRect dirty;
     const qreal remaining = 1 - progress;
-    for (int i = 0; i < kButtonCount; ++i) {
+    for (int i = 1; i < kButtonCount; ++i) {
         const qreal hover = m_visualStart[i].hover * remaining + (m_hover == i ? progress : 0);
         const qreal press = m_visualStart[i].press * remaining +
                             (m_pressed == i && m_hover == i ? progress : 0);
@@ -782,6 +896,7 @@ void UserPanel::setSelfState(quint64 server, unsigned short client, int flag, bo
     if (flag == CLIENT_AWAY) m_away = value;
     else if (flag == CLIENT_INPUT_MUTED) m_inputMuted = value;
     else if (flag == CLIENT_OUTPUT_MUTED) m_outputMuted = value;
+    syncAwayButton();
     update();
 }
 
@@ -849,8 +964,10 @@ void UserPanel::refresh() {
     if (!m_funcs.getCurrentServerConnectionHandlerID) return;
     const quint64 h = m_funcs.getCurrentServerConnectionHandlerID();
     const bool connected = connectionStatus(h) == STATUS_CONNECTION_ESTABLISHED;
+    const bool heightChanged = connected != m_connected;
     const unsigned short self = connected ? selfId(h) : 0;
-    if (h != m_server || self != m_self) {
+    if (h != m_server || self != m_self || heightChanged) {
+        m_awayPressServer = 0;
         m_name.clear();
         m_away = m_inputMuted = m_outputMuted = false;
         m_selfChanges.bind(h, self);
@@ -884,6 +1001,23 @@ void UserPanel::refresh() {
             m_funcs.getClientVariableAsInt(h, self, CLIENT_AWAY, &v) == 0)
             m_away = m_selfChanges.resolve(CLIENT_AWAY, v != AWAY_NONE);
     }
+    m_channelName.clear();
+    uint64 channel = 0;
+    if (self && m_funcs.getChannelOfClient && m_funcs.getChannelVariableAsString && m_funcs.freeMemory &&
+        m_funcs.getChannelOfClient(h, self, &channel) == ERROR_ok && channel) {
+        char* name = nullptr;
+        if (m_funcs.getChannelVariableAsString(h, channel, CHANNEL_NAME, &name) == ERROR_ok && name) {
+            m_channelName = QString::fromUtf8(name).simplified();
+            m_funcs.freeMemory(name);
+        }
+    }
+    syncAwayButton();
+    if (heightChanged) {
+        setPointerState(-1, -1, true);
+        updateGeometry();
+        if (m_heightChanged) m_heightChanged();
+        positionButtons();
+    }
     update();
 }
 
@@ -893,21 +1027,61 @@ void UserPanel::setTalking(bool talking) {
     update();
 }
 
+void UserPanel::paintConnection(QPainter& p, const QColor& fill) {
+    const int h = userRowTop();
+    if (!m_connected || h < kUserBtnSize) return;
+    const QColor divider = discord::isDark() ? mixUserColor(fill, discord::cardEdge(), 0.3)
+                                             : mixUserColor(fill, discord::color(Color::strokeControl), 0.75);
+    p.fillRect(QRect(0, h - 1, width(), 1), divider);
+
+    const int textLeft = kUserPad + 12;
+    const int textWidth = m_awayButton->x() - foundation::gapNormal - textLeft;
+    if (textWidth <= 0) return;
+    const QFont title = discord::font(foundation::bodySize, QFont::DemiBold);
+    const QFont detail = discord::font(foundation::captionSize);
+    const QFontMetrics tm(title, this), dm(detail, this);
+    const int top = (h - tm.height() - dm.height() - 1) / 2;
+    p.setPen(Qt::NoPen);
+    p.setBrush(discord::green());
+    p.drawEllipse(QRectF(kUserPad, top + (tm.height() - 6) / 2.0, 6, 6));
+    p.setFont(title);
+    p.setPen(discord::ink());
+    p.drawText(QRect(textLeft, top, textWidth, tm.height()), Qt::AlignVCenter | Qt::TextSingleLine,
+               tm.elidedText(QStringLiteral("语音已连接"), Qt::ElideRight, textWidth));
+    p.setFont(detail);
+    p.setPen(discord::muted());
+    const QString channel = m_channelName.isEmpty() ? QStringLiteral("频道信息暂无") : m_channelName;
+    p.drawText(QRect(textLeft, top + tm.height() + 1, textWidth, dm.height()),
+               Qt::AlignVCenter | Qt::TextSingleLine, dm.elidedText(channel, Qt::ElideRight, textWidth));
+}
+
 void UserPanel::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    // Floating rounded card; the widget itself stays transparent around it so
-    // the sidebar bottom shows through instead of a hard full-width strip.
-    // The half-pixel offset keeps the hairline border crisp.
-    const qreal inset = kUserCardInset + 0.5;
-    const QRectF card = QRectF(rect()).adjusted(inset, inset, -inset, -inset);
-    const QColor fill = discord::card();
-    p.setPen(QPen(discord::cardEdge(), 1));
-    p.setBrush(fill);
-    p.drawRoundedRect(card, foundation::radiusOverlay, foundation::radiusOverlay);
+    // In light mode, the connection strip anchors the lighter user row.
+    const bool dark = discord::isDark();
+    const QColor sidebar = discord::sidebar();
+    const QColor fill = dark ? discord::card() : QColor(243, 246, 248);
+    const QColor connectionFill = dark ? mixUserColor(sidebar, fill, 0.5) : QColor(221, 230, 237);
+    const qreal w = width(), h = height();
+    const qreal r = qMin<qreal>(foundation::radiusOverlay, qMin(w / 2, h));
+    QPainterPath base;
+    base.moveTo(0, 0);
+    base.lineTo(w, 0);
+    base.lineTo(w, h - r);
+    base.quadTo(w, h, w - r, h);
+    base.lineTo(r, h);
+    base.quadTo(0, h, 0, h - r);
+    base.closeSubpath();
+    p.fillPath(base, fill);
+    if (m_connected) p.fillRect(QRect(0, 0, width(), userRowTop()), connectionFill);
+    const QColor topDivider = dark ? mixUserColor(sidebar, discord::divider(), 0.5)
+                                   : mixUserColor(sidebar, discord::color(Color::strokeControl), 0.6);
+    p.fillRect(QRect(0, 0, width(), 1), topDivider);
+    paintConnection(p, connectionFill);
 
-    const qreal rowCenter = buttonRect(0).center().y();
-    const QRectF av(kUserCardInset + kUserPad, rowCenter - kUserAvatarSize / 2.0,
+    const qreal rowCenter = buttonRect(1).center().y();
+    const QRectF av(kUserPad, rowCenter - kUserAvatarSize / 2.0,
                     kUserAvatarSize, kUserAvatarSize);
     drawAvatar(p, av, m_name.isEmpty() ? QStringLiteral("?") : m_name, m_talking, discord::green());
 
@@ -920,7 +1094,7 @@ void UserPanel::paintEvent(QPaintEvent*) {
     const QFontMetrics nameMetrics(nameFont, this);
     const QFontMetrics stateMetrics(stateFont, this);
     const int textLeft = qRound(av.right()) + foundation::gapNormal;
-    const int textWidth = qMax(0, qRound(buttonRect(0).left()) - foundation::gapNormal - textLeft);
+    const int textWidth = qMax(0, m_compactToggle->x() - foundation::gapNormal - textLeft);
     const int textHeight = nameMetrics.height() + foundation::gapTight + stateMetrics.height();
     const qreal top = rowCenter - textHeight / 2.0;
     if (textWidth > 0) {
@@ -950,16 +1124,16 @@ void UserPanel::paintEvent(QPaintEvent*) {
 
     const QColor hoverFill = discord::hover();
     const QColor pressedFill = discord::color(Color::fillPressed);
-    for (int i = 0; i < kButtonCount; ++i) {
+    for (int i = 1; i < kButtonCount; ++i) {
         const QRectF btn = buttonRect(i);
         const bool active = buttonActive(i);
-        const QColor tint = i == 0 ? discord::awayColor() : discord::danger();
+        const QColor tint = discord::danger();
         const auto& visual = m_visuals[i];
         if (active || visual.hover > 0 || visual.press > 0) {
             QColor bg = mixUserColor(fill, hoverFill, visual.hover);
             bg = mixUserColor(bg, pressedFill, visual.press);
             if (active) {
-                const QColor activeFill = i == 0 ? tint : discord::color(Color::fillDanger);
+                const QColor activeFill = discord::color(Color::fillDanger);
                 bg = mixUserColor(bg, activeFill, (36 + 24 * visual.press) / 255.0);
             }
             p.setPen(Qt::NoPen);
@@ -971,9 +1145,7 @@ void UserPanel::paintEvent(QPaintEvent*) {
                           btn.center().y() - kUserGlyphSize / 2.0 + visual.press,
                           kUserGlyphSize, kUserGlyphSize);
         const QColor color = active ? tint : discord::muted();
-        if (i == 0)
-            drawAwayOutline(p, icon, color);
-        else if (i == 1)
+        if (i == 1)
             drawMic(p, icon, color, active);
         else
             drawSpeaker(p, icon, color, active);
@@ -987,6 +1159,10 @@ void UserPanel::mousePressEvent(QMouseEvent* e) {
     if (button < 0) return;
     // Refresh first in case this click follows a server switch.
     refresh();
+    toggleState(button);
+}
+
+void UserPanel::toggleState(int button) {
     auto& presets = m_presets[button];
     if (presetVisible(button) && !liveState(button)) {
         presets.remove(m_server);
@@ -1024,6 +1200,44 @@ void UserPanel::leaveEvent(QEvent*) {
     setPointerState(-1, -1);
 }
 
+QString UserPanel::stateActionText(int button) const {
+    static const char* const onText[] = {"设为离开", "静音麦克风", "静音耳机"};
+    static const char* const offText[] = {"取消离开", "取消麦克风静音", "取消耳机静音"};
+    static const char* const armText[] = {"连接后设为离开", "连接后静音麦克风", "连接后静音耳机"};
+    static const char* const cancelText[] = {"取消预设离开", "取消预设麦克风静音", "取消预设耳机静音"};
+    if (presetVisible(button) && !liveState(button)) return QString::fromUtf8(cancelText[button]);
+    if (!m_connected || !m_self) return QString::fromUtf8(armText[button]);
+    return QString::fromUtf8(buttonActive(button) ? offText[button] : onText[button]);
+}
+
+void UserPanel::syncAwayButton() {
+    m_awayButton->setChecked(buttonActive(0));
+    m_awayButton->setEnabled(m_connected && m_self && m_funcs.setClientSelfVariableAsInt &&
+                             m_funcs.flushClientSelfUpdates);
+    const QString action = stateActionText(0);
+    m_awayButton->setToolTip(action);
+    m_awayButton->setAccessibleName(action);
+}
+
+void UserPanel::contextMenuEvent(QContextMenuEvent* e) {
+    const bool onUserRow = e->reason() == QContextMenuEvent::Keyboard || e->pos().y() >= userRowTop();
+    refresh();
+    if (m_connected || !onUserRow) {
+        e->ignore();
+        return;
+    }
+    auto* menu = new QMenu(this);
+    const quint64 server = m_server;
+    auto* away = menu->addAction(stateActionText(0));
+    connect(away, &QAction::triggered, this, [this, server] {
+        refresh();
+        if (!m_connected && m_server == server) toggleState(0);
+    });
+    connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+    menu->popup(e->reason() == QContextMenuEvent::Keyboard ? mapToGlobal(rect().center()) : e->globalPos());
+    e->accept();
+}
+
 bool UserPanel::event(QEvent* e) {
     switch (e->type()) {
     case QEvent::UngrabMouse:
@@ -1041,17 +1255,14 @@ bool UserPanel::event(QEvent* e) {
         auto* help = static_cast<QHelpEvent*>(e);
         const int button = buttonAt(help->pos());
         if (button < 0) {
-            QToolTip::hideText();
+            if (m_connected && !m_channelName.isEmpty() && help->pos().y() < userRowTop())
+                QToolTip::showText(help->globalPos(), m_channelName.toHtmlEscaped(), this,
+                                   QRect(0, 0, width(), userRowTop()));
+            else
+                QToolTip::hideText();
             return true;
         }
-        static const char* const onText[] = {"设为离开", "静音麦克风", "静音耳机"};
-        static const char* const offText[] = {"取消离开", "取消麦克风静音", "取消耳机静音"};
-        const char* text = buttonActive(button) ? offText[button] : onText[button];
-        static const char* const armText[] = {"连接后设为离开", "连接后静音麦克风", "连接后静音耳机"};
-        static const char* const cancelText[] = {"取消预设离开", "取消预设麦克风静音", "取消预设耳机静音"};
-        if (presetVisible(button) && !liveState(button)) text = cancelText[button];
-        else if (!m_connected || !m_self) text = armText[button];
-        QToolTip::showText(help->globalPos(), QString::fromUtf8(text), this);
+        QToolTip::showText(help->globalPos(), stateActionText(button), this);
         return true;
     }
     return QWidget::event(e);

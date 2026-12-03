@@ -353,10 +353,36 @@ struct SavedLayout {
 SavedLayout g_saved;
 bool g_layoutApplied = false;
 
+// Independent of g_saved: compact is a temporary view of the *skinned*
+// layout. Its snapshot must never replace the native layout used on unload.
+struct CompactSplitter {
+    QPointer<QSplitter> splitter;
+    QList<int> sizes;
+};
+struct CompactPane {
+    QPointer<QWidget> pane;
+    bool hidden;
+};
+struct CompactLayout {
+    QPointer<QWidget> window;
+    QRect normalGeometry;
+    QSize minimum, maximum;
+    int footerBottomGap = -1;
+    Qt::WindowStates state;
+    QVector<CompactSplitter> splitters;
+    QVector<CompactPane> panes;
+};
+CompactLayout g_compact;
+bool g_switchingCompact = false;
+bool voiceCompact() { return !g_compact.window.isNull(); }
+void setVoiceCompact(bool enabled);
+QWidget* mainWindowHost();
+
 QWidget* findWidget(const char* objectName) {
+    QWidget* host = voiceCompact() ? g_compact.window.data() : mainWindowHost();
     const auto all = QApplication::allWidgets();
     for (QWidget* w : all) {
-        if (w && w->objectName() == QLatin1String(objectName)) return w;
+        if (w && (!host || w->window() == host) && w->objectName() == QLatin1String(objectName)) return w;
     }
     return nullptr;
 }
@@ -373,10 +399,11 @@ QTreeView* findServerTree() {
 // The chat pane is global, so the arrangement can only live in the splitter of
 // the *visible* server tab. Hidden tabs keep their own tree.
 QTreeView* findActiveTree() {
+    QWidget* host = voiceCompact() ? g_compact.window.data() : mainWindowHost();
     const auto all = QApplication::allWidgets();
     for (QWidget* w : all) {
         auto* tv = qobject_cast<QTreeView*>(w);
-        if (tv && tv->objectName() == "ServerTreeView" && tv->parentWidget() &&
+        if (tv && (!host || tv->window() == host) && tv->objectName() == "ServerTreeView" && tv->parentWidget() &&
             tv->parentWidget()->isVisible()) return tv;
     }
     return nullptr;
@@ -773,7 +800,7 @@ void stabilizeChatComposer() {
 }
 
 void applyLayout() {
-    if (g_layoutApplied) return;
+    if (g_layoutApplied || voiceCompact() || g_switchingCompact) return;
     QWidget* chat = findWidget("MainWindowChatWidget");
     QTreeView* tree = findActiveTree();
     if (!chat || !tree) return;
@@ -841,8 +868,37 @@ void applyLayout() {
 // client keeps its stock arrangement.
 constexpr int kMinWidthForSidebarLayout = 620;
 
+// Only splitter siblings of the active tree branch are panels. In particular,
+// never hide a QTabWidget or a page in its stack to get rid of the chat.
+void compactTreePanels(QTreeView* tree) {
+    if (!voiceCompact() || !tree || tree->window() != g_compact.window) return;
+    QWidget* chat = findWidget("MainWindowChatWidget");
+    QSplitter* outer = chat ? qobject_cast<QSplitter*>(chat->parentWidget()) : nullptr;
+    QSplitter* inner = splitterOfTree(tree);
+    for (QWidget* branch = tree; branch && branch != g_compact.window; branch = branch->parentWidget()) {
+        auto* split = qobject_cast<QSplitter*>(branch->parentWidget());
+        if (!split || (split != inner && split != outer) || split->indexOf(branch) < 0) continue;
+        bool saved = false;
+        for (const auto& entry : g_compact.splitters) saved |= entry.splitter == split;
+        if (!saved) g_compact.splitters.append(CompactSplitter{split, split->sizes()});
+        for (int i = 0; i < split->count(); ++i) {
+            QWidget* pane = split->widget(i);
+            if (pane == branch) continue;
+            bool known = false;
+            for (const auto& entry : g_compact.panes) known |= entry.pane == pane;
+            if (!known) g_compact.panes.append(CompactPane{pane, pane->isHidden()});
+            if (!pane->isHidden()) pane->hide();
+        }
+    }
+}
+
 void updateLayout() {
+    if (g_switchingCompact) return;
     QTreeView* tree = findActiveTree();
+    if (voiceCompact()) {
+        compactTreePanels(tree);
+        return;
+    }
     if (!tree) return;
     auto* inner = splitterOfTree(tree);
     if (!inner) return;
@@ -861,18 +917,24 @@ void updateLayout() {
     }
 }
 
+SplitterSizing splitterSizing(QSplitter* splitter, const QList<int>& requested) {
+    SplitterSizing sizing{requested, {}};
+    for (int i = 0; i < splitter->count(); ++i)
+        sizing.visibleChildren.append(!splitter->widget(i)->isHidden());
+    return sizing;
+}
+
 // Re-apply the ratio split, e.g. after the window was resized and Qt
 // redistributed the splitter space. The handles are locked as well, because a
 // tab switch or reconnect can rebuild the splitters.
 void pinSplitterSizes() {
-    if (!g_layoutApplied) return;
+    if (!g_layoutApplied || voiceCompact() || g_switchingCompact) return;
     const auto applySizes = [](QSplitter* splitter, SplitterSizing& sizing, const QList<int>& sizes) {
-        QList<bool> visible;
-        for (int i = 0; i < splitter->count(); ++i) visible.append(!splitter->widget(i)->isHidden());
-        if (sizing.requestedSizes == sizes && sizing.visibleChildren == visible) return;
+        const auto next = splitterSizing(splitter, sizes);
+        if (sizing.requestedSizes == next.requestedSizes && sizing.visibleChildren == next.visibleChildren) return;
         // Qt adjusts the requested sizes for handle widths and minimum sizes.
         // Compare requests so the heartbeat does not keep reapplying them.
-        sizing = {sizes, visible};
+        sizing = next;
         splitter->setSizes(sizes);
         lockSplitter(splitter);
     };
@@ -1115,10 +1177,11 @@ void styleTree(QTreeView* tree) {
 // tab: the client's ChatTabWidget only knows how to drive ChatTab pages.
 QWidget* findBanner() {
     static bool logged = false;
+    QWidget* host = voiceCompact() ? g_compact.window.data() : mainWindowHost();
     const auto all = QApplication::allWidgets();
     QWidget* visible = nullptr;
     for (QWidget* w : all) {
-        if (!w) continue;
+        if (!w || (host && w->window() != host)) continue;
         if (QString::fromLatin1(w->metaObject()->className()) != QLatin1String("Banner")) continue;
         if (w->isVisible()) visible = w;
         if (!logged) {
@@ -1145,7 +1208,7 @@ QWidget* ensureCardHost(QTabWidget* tabs) {
 }
 
 void layoutCardHost() {
-    if (!g_cardHost || !g_chatStack) return;
+    if (!g_cardHost || !g_chatStack || voiceCompact() || g_switchingCompact) return;
     stabilizeChatComposer();
     if (g_chatComposer) g_chatComposer->arrange();
     const QRect target = g_chatStack->geometry();
@@ -2069,6 +2132,10 @@ void focusMainWindow() {
 void openNotificationTarget(uint64 schid, const QString& key) {
     const int index = chatTabIndexForKey(schid, key);
     if (index < 0) return;
+    // Incoming events never change layout. Only explicit activation of a
+    // still-resolvable card reveals its conversation.
+    if (voiceCompact()) setVoiceCompact(false);
+    if (g_infoShown) hideInfoPage();
     g_chatTab->setCurrentIndex(index);
     focusMainWindow();
 }
@@ -2510,7 +2577,7 @@ void wireInfoSelection(QTreeView* tree) {
     if (!tree->selectionModel()) return;
     g_infoConn = QObject::connect(tree->selectionModel(), &QItemSelectionModel::currentChanged,
                          qApp, [](const QModelIndex& cur, const QModelIndex&) {
-        if (!g_infoPage || !g_treeRows) return;
+        if (voiceCompact() || !g_infoPage || !g_treeRows) return;
         QString name = cur.data(Qt::DisplayRole).toString();
         if (name.isEmpty()) return;
         const bool serverRow = !cur.parent().isValid();
@@ -2523,50 +2590,29 @@ void wireInfoSelection(QTreeView* tree) {
 
 void layoutPane() {
     if (!g_userPanel || !g_userPanelHost || !g_paneTree) return;
-    const int h = g_userPanel->sizeHint().height();
-    QWidget* pane = g_userPanelHost;
-    // The user card floats over the bottom of the list. Bottom padding on the
-    // viewport keeps the last rows scrollable clear of it while the card sits
-    // over the empty band. Re-applied here because a theme switch reloads the
-    // stylesheet and would drop an append done at install time.
-    if (qApp && qApp->styleSheet().indexOf(QLatin1String("ServerTreeView { padding-bottom")) < 0) {
-        qApp->setStyleSheet(qApp->styleSheet() +
-                            QStringLiteral("\nQTreeView#ServerTreeView { padding-bottom: %1px; }\n").arg(h));
+    const QRect paneRect = g_userPanelHost->rect();
+    int bottom = paneRect.height();
+    if (g_compact.footerBottomGap >= 0 && voiceCompact() && g_userPanelHost->window() == g_compact.window) {
+        // Keep the footer at the same window-relative baseline when hiding an info slot.
+        const int paneTop = g_userPanelHost->mapTo(g_compact.window, QPoint()).y();
+        bottom = qBound(qMin(g_userPanel->sizeHint().height(), bottom),
+                        g_compact.window->height() - g_compact.footerBottomGap - paneTop, bottom);
     }
-    // The tree keeps the full pane height so the card floats over its rows
-    // instead of sitting in a reserved strip.
-    const QRect treeRect = pane->rect();
-    // Keep the native scrollbar outside the card and clickable.
-    int scrollbar = 0;
-    if (QScrollBar* sb = g_paneTree->verticalScrollBar(); sb && sb->isVisible())
-        scrollbar = sb->width();
-    const QRect panelRect(0, qMax(0, pane->height() - h),
-                          qMax(0, pane->width() - scrollbar), h);
+    const int h = qMin(g_userPanel->sizeHint().height(), bottom);
+    // Reserve a full-width footer below the tree and its native scrollbar.
+    const QRect treeRect(0, 0, paneRect.width(), bottom - h);
+    if (g_paneTree->geometry() != treeRect) g_paneTree->setGeometry(treeRect);
+    const QRect panelRect(0, treeRect.height(), paneRect.width(), h);
     // Unconditional setGeometry on every heartbeat forced a relayout pass and
     // flickered the widgets above it, including the chat input.
-    if (g_paneTree->geometry() != treeRect) g_paneTree->setGeometry(treeRect);
     if (g_userPanel->geometry() != panelRect) g_userPanel->setGeometry(panelRect);
     if (!g_userPanel->isVisible()) g_userPanel->show();
     g_userPanel->raise();
 }
 
-void installChannelPanel() {
-    if (g_installed) return;
-    QTreeView* tree = findActiveTree();
-    if (!tree) return;
-    QWidget* pane = tree->parentWidget();
-    if (!pane) return;
-
-    styleTree(tree);
-
-    // Keep the info pane: clicking a client or channel must show its details.
-    if (auto* inner = qobject_cast<QSplitter*>(pane->parentWidget())) {
-        if (inner->count() > 1) {
-            QWidget* info = inner->widget(inner->count() - 1);
-            if (info) info->show();
-        }
-    }
-
+void bindUserPanel(QTreeView* tree) {
+    QWidget* pane = tree ? tree->parentWidget() : nullptr;
+    if (!pane || (g_userPanel && g_paneTree == tree && g_userPanelHost == pane && g_paneFilter)) return;
     if (!g_userPanel) {
         auto* user = new UserPanel(pane);
         user->setFocusPolicy(Qt::NoFocus);
@@ -2581,16 +2627,40 @@ void installChannelPanel() {
                                               : QStringLiteral("切换耳机静音失败"));
             queueOperationError(server, action + QStringLiteral("：") + operationErrorText(error));
         });
-        g_userPanelHost = pane;
-        g_paneTree = tree;
+        user->setCompactHandler([](bool compact) { setVoiceCompact(compact); });
+        user->setHeightChangedHandler([] { layoutPane(); });
+        user->setCompactMode(voiceCompact());
         g_userPanel = user;
-        if (auto* l = pane->layout()) l->removeWidget(user);
-        user->setParent(pane);
-        layoutPane();
-        auto* pf = new PaneFilter(pane);
-        pf->onResize = [] { layoutPane(); };
-        pane->installEventFilter(pf);
-        g_paneFilter = pf;
+    }
+    if (g_userPanelHost != pane || !g_paneFilter) {
+        if (g_paneFilter && g_userPanelHost) g_userPanelHost->removeEventFilter(g_paneFilter);
+        g_userPanelHost = pane;
+        g_userPanel->setParent(pane);
+        if (!g_paneFilter) {
+            auto* filter = new PaneFilter(g_userPanel);
+            filter->onResize = [] { layoutPane(); };
+            g_paneFilter = filter;
+        }
+        pane->installEventFilter(g_paneFilter);
+    }
+    g_paneTree = tree;
+    layoutPane();
+}
+
+void installChannelPanel() {
+    if (g_installed) return;
+    QTreeView* tree = findActiveTree();
+    if (!tree) return;
+    QWidget* pane = tree->parentWidget();
+    if (!pane) return;
+
+    styleTree(tree);
+    bindUserPanel(tree);
+
+    // Keep the info pane: clicking a client or channel must show its details.
+    if (auto* inner = splitterOfTree(tree); inner && inner->count() > 1 && !voiceCompact()) {
+        QWidget* info = inner->widget(inner->count() - 1);
+        if (info) info->show();
     }
 
     // Channel header above the chat, Discord-style.
@@ -2643,37 +2713,130 @@ void pinSplitterSizes();
 // sidebar arrangement no longer has a usable chat column. The on-screen check
 // stays because the client restores its last geometry, which may point at a
 // monitor that has since been unplugged.
-void applyWindowBounds() {
-    for (QWidget* w : QApplication::topLevelWidgets()) {
-        if (!w || !w->isWindow() || !w->isVisible()) continue;
-        if (QString::fromLatin1(w->metaObject()->className()) != "MainWindow") continue;
-        {
-            if (w->minimumWidth() != kMinWindowWidth || w->minimumHeight() != kMinWindowHeight) {
-                w->setMinimumSize(kMinWindowWidth, kMinWindowHeight);
-                logLine(QString("window minimum size applied: %1x%2")
-                            .arg(kMinWindowWidth).arg(kMinWindowHeight));
-            }
-            const QRect frame = w->frameGeometry();
-            bool onScreen = false;
-            for (QScreen* screen : QGuiApplication::screens()) {
-                if (!screen) continue;
-                if (screen->availableGeometry().intersected(frame).width() >= 200 &&
-                    screen->availableGeometry().intersected(frame).height() >= 150) {
-                    onScreen = true;
-                    break;
-                }
-            }
-            if (!onScreen) {
-                QScreen* target = w->screen() ? w->screen() : QGuiApplication::primaryScreen();
-                if (target) {
-                    const QRect avail = target->availableGeometry();
-                    w->move(avail.center() - QPoint(w->width() / 2, w->height() / 2));
-                    logLine(QString("window recentred into %1x%2").arg(avail.width()).arg(avail.height()));
-                }
-            }
-        }
-        return;
+void keepWindowOnScreen(QWidget* w) {
+    if (w->isMaximized() || w->isFullScreen() || w->isMinimized()) return;
+    const QRect frame = w->frameGeometry();
+    for (QScreen* screen : QGuiApplication::screens()) {
+        const QRect area = screen->availableGeometry();
+        // A partially visible window was not lost with a disconnected monitor.
+        // In particular, a horizontal collapse can leave less than 200 px visible.
+        if (area.intersects(frame)) return;
     }
+    if (QScreen* screen = w->screen() ? w->screen() : QGuiApplication::primaryScreen()) {
+        const QRect area = screen->availableGeometry();
+        w->move(area.topLeft() + QPoint(qMax(0, (area.width() - frame.width()) / 2),
+                                        qMax(0, (area.height() - frame.height()) / 2)));
+    }
+}
+
+int compactWindowWidth(QWidget* window, QTreeView* tree) {
+    // Remove only the columns beside the server rail. Keep the original
+    // window chrome, central margins and everything inside the rail itself.
+    QWidget* chat = findWidget("MainWindowChatWidget");
+    auto* outer = chat ? qobject_cast<QSplitter*>(chat->parentWidget()) : nullptr;
+    if (outer && outer->orientation() == Qt::Horizontal) {
+        for (QWidget* rail = tree; rail && rail != window; rail = rail->parentWidget())
+            if (rail->parentWidget() == outer && outer->indexOf(rail) >= 0)
+                return window->width() - outer->contentsRect().width() + rail->width();
+    }
+    return qMin(window->width(), tree->mapTo(window, QPoint(tree->width(), 0)).x());
+}
+
+void setVoiceCompact(bool enabled) {
+    if (g_switchingCompact || enabled == voiceCompact()) return;
+    QScopedValueRollback<bool> changing(g_switchingCompact, true);
+    if (enabled) {
+        QWidget* w = mainWindowHost();
+        QTreeView* tree = findActiveTree();
+        if (!w || !tree || tree->window() != w || !splitterOfTree(tree)) {
+            if (g_userPanel) g_userPanel->setCompactMode(false);
+            return;
+        }
+        const QRect full = w->geometry();
+        QWidget* pane = tree->parentWidget();
+        const bool restoreWindowState = w->isMaximized() || w->isFullScreen();
+        const int railWidth = qMax(1, compactWindowWidth(w, tree));
+        const QPointer<QScreen> screen = w->screen();
+        g_compact = {};
+        g_compact.window = w;
+        g_compact.state = w->windowState();
+        g_compact.normalGeometry = restoreWindowState && w->normalGeometry().isValid() ? w->normalGeometry() : full;
+        g_compact.minimum = w->minimumSize();
+        g_compact.maximum = w->maximumSize();
+        if (pane) g_compact.footerBottomGap = w->height() - pane->mapTo(w, QPoint(0, pane->height())).y();
+        if (g_modernChat) g_modernChat->finishWheelScroll();
+        compactTreePanels(tree);
+        if (!restoreWindowState) {
+            // A normal window only changes width. Do not clamp it vertically or
+            // resize it to compensate for space freed inside the sidebar.
+            w->setFixedWidth(railWidth);
+        } else {
+            w->setWindowState(Qt::WindowNoState);
+            QRect narrow(full.topLeft(), QSize(railWidth, full.height()));
+            if (screen) {
+                const QRect client = w->geometry(), frame = w->frameGeometry();
+                const QRect area = screen->availableGeometry().adjusted(
+                    qMax(0, client.left() - frame.left()), qMax(0, client.top() - frame.top()),
+                    -qMax(0, frame.right() - client.right()), -qMax(0, frame.bottom() - client.bottom()));
+                narrow.setWidth(qMin(narrow.width(), qMax(1, area.width())));
+                narrow.setHeight(qMin(narrow.height(), qMax(1, area.height())));
+                narrow.moveTop(qBound(area.top(), narrow.top(), qMax(area.top(), area.bottom() - narrow.height() + 1)));
+                narrow.moveLeft(qBound(area.left(), narrow.left(), qMax(area.left(), area.right() - narrow.width() + 1)));
+            }
+            w->setFixedWidth(narrow.width());
+            w->setGeometry(narrow);
+        }
+    } else {
+        QWidget* w = g_compact.window;
+        // Restore at full width before showing chat. The existing ModernChat's
+        // follow/offset intent survives hiding the parent, including server logs;
+        // no tab click, log rebuild, or composer replacement is involved.
+        const Qt::WindowStates state = g_compact.state | (w->windowState() & Qt::WindowMinimized);
+        const bool restoreWindowState = state.testFlag(Qt::WindowMaximized) || state.testFlag(Qt::WindowFullScreen) ||
+                                        w->isMaximized() || w->isFullScreen();
+        if (w->isMaximized() || w->isFullScreen()) w->setWindowState(Qt::WindowNoState);
+        w->setMaximumSize(g_compact.maximum);
+        if (restoreWindowState) {
+            w->setMinimumSize(g_compact.minimum);
+            w->setGeometry(g_compact.normalGeometry);
+            keepWindowOnScreen(w);
+        } else {
+            // Widen to the target before raising the minimum. Otherwise Qt can
+            // first visibly resize to the minimum and then to the saved width.
+            w->resize(g_compact.normalGeometry.width(), w->height());
+            w->setMinimumSize(g_compact.minimum);
+        }
+        if (restoreWindowState && w->windowState() != state) w->setWindowState(state);
+        for (const auto& entry : g_compact.panes)
+            if (entry.pane && entry.pane->window() == w) entry.pane->setVisible(!entry.hidden);
+        // Restoring child visibility queues a LayoutRequest; until it runs the
+        // splitter can allocate pixels that actually belong to its handles.
+        // Restore parents before children, without pumping unrelated GUI work.
+        for (auto it = g_compact.splitters.crbegin(); it != g_compact.splitters.crend(); ++it) {
+            QSplitter* split = it->splitter;
+            if (!split || split->window() != w || it->sizes.size() != split->count()) continue;
+            QCoreApplication::sendPostedEvents(split, QEvent::LayoutRequest);
+            split->setSizes(it->sizes);
+            // The actual pre-compact split takes precedence over a fresh ratio
+            // calculation until the size or visibility of this layout changes.
+            if (split == g_saved.outer)
+                g_saved.outerSizing = splitterSizing(split, sidebarSizes(split->width(), split->count()));
+            if (split == g_saved.inner)
+                g_saved.innerSizing = splitterSizing(split, treeSizes(split->height()));
+        }
+        g_compact = {};
+    }
+    if (g_userPanel) g_userPanel->setCompactMode(enabled);
+    layoutPane();
+}
+
+void applyWindowBounds() {
+    if (g_switchingCompact) return;
+    QWidget* w = voiceCompact() ? g_compact.window.data() : mainWindowHost();
+    if (!w || !w->isVisible()) return;
+    if (!voiceCompact() && w->minimumSize() != QSize(kMinWindowWidth, kMinWindowHeight))
+        w->setMinimumSize(kMinWindowWidth, kMinWindowHeight);
+    keepWindowOnScreen(w);
 }
 
 // The stock toolbar duplicates what the custom sidebar now owns (away, mic,
@@ -2743,6 +2906,7 @@ void heartbeat() {
     QTreeView* tree = findActiveTree();
     styleTree(tree);
     if (tree) {
+        bindUserPanel(tree);
         installInfoTab();
         attachBannerIfAny();
         wireInfoSelection(tree);
@@ -2781,6 +2945,12 @@ void queueTreeRefresh() {
         g_treeRefreshQueued = false;
         QTreeView* tree = findActiveTree();
         styleTree(tree);
+        if (tree && g_installed) {
+            bindUserPanel(tree);
+            compactTreePanels(tree);
+            wireInfoSelection(tree);
+        }
+        if (g_userPanel) g_userPanel->refresh();
         if (g_treeRows) g_treeRows->refresh();
         if (g_styledTree) g_styledTree->viewport()->update();
     }, Qt::QueuedConnection);
@@ -2893,6 +3063,8 @@ extern "C" __declspec(dllexport) int ts3plugin_init() {
     return 0;
 }
 static void cleanupUiOnGuiThread() {
+    setVoiceCompact(false); // Undo the temporary skin view before undoing the skin itself.
+    g_compact = {}; // Also drop dead QPointers if the native window closed first.
     if (g_stockToolbar) g_stockToolbar->show();
     g_stockToolbar = nullptr;
     if (g_firstPaintTree) g_firstPaintTree->setUpdatesEnabled(true);
@@ -3043,6 +3215,7 @@ extern "C" __declspec(dllexport) void ts3plugin_onTalkStatusChangeEvent(
 // decorations promptly, even when switching servers doesn't change tab index.
 extern "C" __declspec(dllexport) void ts3plugin_currentServerConnectionChanged(uint64) {
     if (!qApp || !g_guard) return;
+    queueTreeRefresh();
     QMetaObject::invokeMethod(g_guard, [] {
         if (g_notifyServer && g_notifyServer != activeChatServer()) dismissChatNotice();
         if (!g_chatTab) return;
