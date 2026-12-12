@@ -653,13 +653,14 @@ void ChannelSidebar::mouseDoubleClickEvent(QMouseEvent* e) {
 // ================================================================ UserPanel
 
 namespace {
-// Geometry shared by the user footer and its toggles.
-constexpr int kUserPad = 12;
-constexpr int kUserBtnSize = 28;
-constexpr int kUserBtnGap = 4;
-constexpr int kUserAvatarSize = 36;
-constexpr int kUserGlyphSize = 18;
-constexpr int kUserRowHeight = 56;
+// Geometry shared by the floating user card and its toggles.
+constexpr int kUserCardInset = 6;
+constexpr int kUserPad = 10;
+// Keep the inline buttons compact in the narrow sidebar.
+constexpr int kUserBtnSize = foundation::gapSection;
+constexpr int kUserBtnGap = 2;
+constexpr int kUserAvatarSize = 30;
+constexpr int kUserGlyphSize = 16;
 
 QColor mixUserColor(const QColor& from, const QColor& to, qreal amount) {
     const qreal rest = 1 - amount;
@@ -673,7 +674,7 @@ public:
     explicit VoiceCompactToggle(QWidget* parent) : QToolButton(parent) {
         setObjectName(QStringLiteral("voiceCompactToggle"));
         setCheckable(true);
-        setFocusPolicy(Qt::StrongFocus);
+        setFocusPolicy(Qt::TabFocus);
         setCursor(Qt::PointingHandCursor);
         setAttribute(Qt::WA_Hover);
         setFixedSize(kUserBtnSize, kUserBtnSize);
@@ -687,7 +688,7 @@ protected:
         const QColor fill = isDown() ? discord::color(Color::fillPressed)
             : underMouse() ? discord::hover() : isChecked() ? discord::selected() : QColor(Qt::transparent);
         p.setBrush(fill);
-        p.setPen(Qt::NoPen);
+        p.setPen(hasFocus() ? QPen(discord::accent(), 1) : QPen(Qt::NoPen));
         p.drawRoundedRect(face, foundation::radiusControl, foundation::radiusControl);
 
         // A window with a sidebar; the arrow points toward the requested layout.
@@ -732,19 +733,20 @@ void UserPanel::setCompactMode(bool compact) {
 }
 
 QSize UserPanel::sizeHint() const {
-    return QSize(280, kUserRowHeight);
+    return QSize(280, foundation::controlHeight + 2 * foundation::gapLoose);
 }
 
 void UserPanel::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
-    const QRect first = buttonRect(0).toRect();
-    m_compactToggle->move(first.x() - foundation::gapNormal - m_compactToggle->width(), first.y());
+    const QRect away = buttonRect(0).toRect();
+    m_compactToggle->move(away.x() - kUserBtnGap - m_compactToggle->width(), away.y());
 }
 
 // Painting and hit testing use the same integer-aligned button rectangles.
 QRectF UserPanel::buttonRect(int index) const {
-    const int left = width() - kUserPad - kUserBtnSize -
-                     (kButtonCount - 1 - index) * (kUserBtnSize + kUserBtnGap);
+    const int group = kButtonCount * kUserBtnSize + (kButtonCount - 1) * kUserBtnGap;
+    const int left = width() - kUserCardInset - kUserPad - group +
+                     index * (kUserBtnSize + kUserBtnGap);
     const int top = (height() - kUserBtnSize) / 2;
     return QRectF(left, top, kUserBtnSize, kUserBtnSize);
 }
@@ -957,36 +959,25 @@ void UserPanel::setTalking(bool talking) {
 void UserPanel::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    const bool dark = discord::isDark();
-    const QColor sidebar = discord::sidebar();
-    const QColor fill = dark ? discord::card() : QColor(243, 246, 248);
-    const qreal w = width(), h = height();
-    const qreal r = qMin<qreal>(foundation::radiusOverlay, qMin(w / 2, h));
-    QPainterPath base;
-    base.moveTo(0, 0);
-    base.lineTo(w, 0);
-    base.lineTo(w, h - r);
-    base.quadTo(w, h, w - r, h);
-    base.lineTo(r, h);
-    base.quadTo(0, h, 0, h - r);
-    base.closeSubpath();
-    p.fillPath(base, fill);
-    const QColor topDivider = dark ? mixUserColor(sidebar, discord::divider(), 0.5)
-                                   : mixUserColor(sidebar, discord::color(Color::strokeControl), 0.6);
-    p.fillRect(QRect(0, 0, width(), 1), topDivider);
+    p.fillRect(rect(), discord::sidebar());
+    const qreal inset = kUserCardInset + 0.5;
+    const QRectF card = QRectF(rect()).adjusted(inset, inset, -inset, -inset);
+    const QColor fill = discord::card();
+    p.setPen(QPen(discord::cardEdge(), 1));
+    p.setBrush(fill);
+    p.drawRoundedRect(card, foundation::radiusOverlay, foundation::radiusOverlay);
 
     const qreal rowCenter = buttonRect(0).center().y();
-    const QRectF av(kUserPad, rowCenter - kUserAvatarSize / 2.0,
+    const QRectF av(kUserCardInset + kUserPad, rowCenter - kUserAvatarSize / 2.0,
                     kUserAvatarSize, kUserAvatarSize);
     drawAvatar(p, av, m_name.isEmpty() ? QStringLiteral("?") : m_name, m_talking, discord::green());
 
     p.setPen(QPen(fill, 2));
-    p.setBrush(!m_connected ? discord::faint() : m_away ? discord::awayColor() :
-               (m_inputMuted || m_outputMuted) ? discord::faint() : discord::green());
-    p.drawEllipse(QRectF(av.right() - 11, av.bottom() - 11, 11, 11));
+    p.setBrush((!m_connected || m_inputMuted || m_away) ? discord::faint() : discord::green());
+    p.drawEllipse(QRectF(av.right() - 9, av.bottom() - 9, 9, 9));
 
-    const QFont nameFont = discord::font(foundation::bodySize + 2, QFont::DemiBold);
-    const QFont stateFont = discord::font(foundation::captionSize + 1);
+    const QFont nameFont = discord::font(foundation::bodySize, QFont::DemiBold);
+    const QFont stateFont = discord::font(foundation::captionSize);
     const QFontMetrics nameMetrics(nameFont, this);
     const QFontMetrics stateMetrics(stateFont, this);
     const int textLeft = qRound(av.right()) + foundation::gapNormal;
@@ -996,7 +987,7 @@ void UserPanel::paintEvent(QPaintEvent*) {
     if (textWidth > 0) {
         const QString displayName = m_name.isEmpty() ? QStringLiteral("未连接") : m_name;
         p.setFont(nameFont);
-        p.setPen(discord::ink());
+        p.setPen(m_away ? discord::muted() : discord::ink());
         p.drawText(QRectF(textLeft, top, textWidth, nameMetrics.height()),
                    Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
                    nameMetrics.elidedText(displayName, Qt::ElideRight, textWidth));
@@ -1011,7 +1002,7 @@ void UserPanel::paintEvent(QPaintEvent*) {
         else if (m_outputMuted) state = QStringLiteral("耳机静音");
         else if (m_inputMuted) state = QStringLiteral("麦克风静音");
         p.setFont(stateFont);
-        p.setPen(m_away ? discord::awayColor() : discord::muted());
+        p.setPen(discord::muted());
         p.drawText(QRectF(textLeft, top + nameMetrics.height() + foundation::gapTight,
                           textWidth, stateMetrics.height()),
                    Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
