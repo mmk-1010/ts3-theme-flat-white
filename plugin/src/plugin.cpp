@@ -63,6 +63,7 @@
 #include <dwmapi.h>
 
 #include "teamspeak/public_definitions.h"
+#include "teamspeak/public_rare_definitions.h"
 #include "teamspeak/public_errors.h"
 #include "channelpanel.h"
 #include "foundation_motion.h"
@@ -1653,8 +1654,10 @@ void installInfoTab() {
 // Mirror only conversations that can be identified; leave TeamSpeak's input
 // and any unresolved native log untouched.
 QString stripChatMarkup(QString text) {
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
     static const QRegularExpression tag(
-        QStringLiteral("<br>|\\[(/?)(B|I|U|S|URL|IMG|COLOR|SIZE|QUOTE|HR|LIST|\\*)"
+        QStringLiteral("<br[ ]*/?>|\\[(/?)(B|I|U|S|URL|IMG|COLOR|SIZE|QUOTE|HR|LIST|\\*)"
                        "(?:=(\"[^\"]*\"|'[^']*'|[^\\]]*))?\\]"),
         QRegularExpression::CaseInsensitiveOption);
     QString plain, target;
@@ -1773,15 +1776,32 @@ QString serverKey(uint64 schid) {
     return QStringLiteral("s:") + QString::number(schid);
 }
 
-QString serverNameById(uint64 schid) {
-    if (!g_funcs.getServerVariableAsString || !schid) return QString();
-    char* name = nullptr;
-    QString result;
-    if (g_funcs.getServerVariableAsString(schid, VIRTUALSERVER_NAME, &name) == ERROR_ok && name) {
-        result = QString::fromUtf8(name);
-        g_funcs.freeMemory(name);
-    }
+QString serverString(uint64 schid, size_t flag) {
+    char* value = nullptr;
+    if (!schid || !g_funcs.getServerVariableAsString || !g_funcs.freeMemory ||
+        g_funcs.getServerVariableAsString(schid, flag, &value) != ERROR_ok || !value)
+        return {};
+    const QString result = QString::fromUtf8(value);
+    g_funcs.freeMemory(value);
     return result;
+}
+
+QString serverNameById(uint64 schid) {
+    return serverString(schid, VIRTUALSERVER_NAME);
+}
+
+QStringList connectionNotices(uint64 schid) {
+    QStringList notices;
+    int mode = HostMessageMode_NONE;
+    if (schid && g_funcs.getServerVariableAsInt &&
+        g_funcs.getServerVariableAsInt(schid, VIRTUALSERVER_HOSTMESSAGE_MODE, &mode) == ERROR_ok &&
+        mode == HostMessageMode_LOG) {
+        const QString host = stripChatMarkup(serverString(schid, VIRTUALSERVER_HOSTMESSAGE));
+        if (!host.isEmpty()) notices << host;
+    }
+    const QString welcome = stripChatMarkup(serverString(schid, VIRTUALSERVER_WELCOMEMESSAGE));
+    if (!welcome.isEmpty() && !notices.contains(welcome)) notices << welcome;
+    return notices;
 }
 
 QString channelNameById(uint64 schid, uint64 channelId) {
@@ -2628,7 +2648,6 @@ void bindUserPanel(QTreeView* tree) {
             queueOperationError(server, action + QStringLiteral("：") + operationErrorText(error));
         });
         user->setCompactHandler([](bool compact) { setVoiceCompact(compact); });
-        user->setHeightChangedHandler([] { layoutPane(); });
         user->setCompactMode(voiceCompact());
         g_userPanel = user;
     }
@@ -3232,7 +3251,10 @@ extern "C" __declspec(dllexport) void ts3plugin_onConnectStatusChangeEvent(
     uint64 serverConnectionHandlerID, int status, unsigned int errorNumber) {
     if (!qApp || !g_guard) return;
     const QString reason = errorNumber != ERROR_ok ? connectionErrorText(errorNumber) : QString();
-    QMetaObject::invokeMethod(g_guard, [serverConnectionHandlerID, status, errorNumber, reason] {
+    // Snapshot the notices before a queued reconnect can reuse this handler.
+    const QStringList notices = status == STATUS_CONNECTION_ESTABLISHED
+        ? connectionNotices(serverConnectionHandlerID) : QStringList{};
+    QMetaObject::invokeMethod(g_guard, [serverConnectionHandlerID, status, errorNumber, reason, notices] {
         const int previous = g_connectionStatus.value(serverConnectionHandlerID, STATUS_DISCONNECTED);
         g_connectionStatus[serverConnectionHandlerID] = status;
         QString text;
@@ -3286,6 +3308,9 @@ extern "C" __declspec(dllexport) void ts3plugin_onConnectStatusChangeEvent(
         default: break;
         }
         if (!text.isEmpty()) appendSystemMessage(serverConnectionHandlerID, text, severity);
+        if (previous != STATUS_CONNECTION_ESTABLISHED) {
+            for (const QString& notice : notices) appendSystemMessage(serverConnectionHandlerID, notice);
+        }
         if (g_userPanel) {
             if (status == STATUS_CONNECTION_ESTABLISHED) g_userPanel->applyConnectionPresets(serverConnectionHandlerID);
             g_userPanel->refresh();
@@ -3446,26 +3471,22 @@ extern "C" __declspec(dllexport) void ts3plugin_onServerLogEvent(
     // Format: "targetmode|channel or server name|message". The level tag is
     // not part of this payload on every client version, so both a 3-field and
     // a 4-field line have to parse correctly.
-    QString severityText;
-    const QStringList parts = line.split(QLatin1Char('|'));
-    if (parts.size() >= 4) {
-        severityText = parts.at(2).trimmed();
-        line = parts.mid(3).join(QLatin1Char('|')).trimmed();
-    } else if (parts.size() == 3) {
-        line = parts.at(2).trimmed();
-    }
-    // Drop the leading INFO/ERROR/WARNING tag from the visible text.
     int severity = 0;
-    const QString upper = severityText.toUpper();
-    if (upper.contains(QStringLiteral("ERROR")) || upper.contains(QStringLiteral("CRITICAL"))) {
-        severity = 2;
-    } else if (upper.contains(QStringLiteral("WARNING"))) {
-        severity = 1;
-    } else if (upper.contains(QStringLiteral("INFO"))) {
-        // Connection / join / leave notices duplicate the synthetic lines the
-        // plugin already appends; showing both would double every event.
-        return;
+    const int first = line.indexOf(QLatin1Char('|'));
+    const int second = first < 0 ? -1 : line.indexOf(QLatin1Char('|'), first + 1);
+    if (second >= 0) {
+        line = line.mid(second + 1);
+        // Only consume a known level; pipes can also delimit sections of a notice.
+        const int sep = line.indexOf(QLatin1Char('|'));
+        if (sep >= 0) {
+            const QString level = line.left(sep).trimmed().toUpper();
+            if (level == QStringLiteral("INFO")) return; // mirrored by SDK events
+            if (level == QStringLiteral("ERROR") || level == QStringLiteral("CRITICAL")) severity = 2;
+            else if (level == QStringLiteral("WARNING")) severity = 1;
+            if (severity) line = line.mid(sep + 1);
+        }
     }
+    line = stripChatMarkup(line);
     if (line.isEmpty()) return;
     QMetaObject::invokeMethod(g_guard, [serverConnectionHandlerID, line, severity] {
         appendSystemMessage(serverConnectionHandlerID, line, severity);
